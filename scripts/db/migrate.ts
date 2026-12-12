@@ -10,7 +10,13 @@ import { config } from "dotenv";
 
 config({ path: ".env.local" });
 
-const sql = postgres(process.env.DATABASE_URL!, { prepare: false, max_lifetime: 1 });
+const sql = postgres(process.env.DATABASE_URL!, {
+  prepare: false,
+  max_lifetime: 1,
+  connection: process.env.DEMO_MODE === "true"
+    ? { "app.demo_seed": "approved" }
+    : {},
+});
 
 const MIGRATIONS_DIR = join(process.cwd(), "supabase", "migrations");
 
