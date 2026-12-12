@@ -1,26 +1,61 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/*
+ * Neighborhood Pros design system
+ * forest green #173D2B | sage #D9EBCB | white | charcoal
+ */
+
+@theme {
+  --color-forest: #173d2b;
+  --color-forest-dark: #0f2a1d;
+  --color-forest-light: #245640;
+  --color-sage: #d9ebcb;
+  --color-sage-dark: #b8d5a4;
+  --color-sage-light: #edf6e3;
+  --color-charcoal: #2b2b2b;
+  --color-charcoal-light: #555555;
+
+  --font-size-base: 1.0625rem; /* 17px — readable for older adults */
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+html {
+  scroll-behavior: smooth;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  color: var(--color-charcoal);
+  background: #ffffff;
+  font-size: var(--font-size-base);
+}
+
+/* Visible focus for keyboard navigation (WCAG 2.2 AA) */
+:focus-visible {
+  outline: 3px solid var(--color-forest);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: var(--color-forest);
+  color: #fff;
+  padding: 0.75rem 1.25rem;
+  z-index: 100;
+}
+.skip-link:focus {
+  left: 0;
 }
