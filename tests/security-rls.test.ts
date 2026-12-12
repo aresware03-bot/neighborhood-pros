@@ -64,9 +64,22 @@ beforeAll(async () => {
   paymentId = (await owner`INSERT INTO payment_records
     (customer_id, amount_cents, recorded_by) VALUES (${customerX}, 5000, ${ownerAcc})
     RETURNING id`)[0].id;
+
+  // non-superuser owned table to prove FORCE RLS (npadmin is a superuser and
+  // bypasses RLS by design; production never connects as a superuser)
+  await owner.unsafe(`
+    DROP TABLE IF EXISTS force_test;
+    CREATE TABLE force_test (id int, secret text);
+    ALTER TABLE force_test OWNER TO np_owner_nonsuper;
+    GRANT SELECT, INSERT ON force_test TO np_app;
+    ALTER TABLE force_test ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE force_test FORCE ROW LEVEL SECURITY;
+    CREATE POLICY ft_deny ON force_test USING (false);
+    INSERT INTO force_test VALUES (1, 'topsecret');`);
 });
 
 afterAll(async () => {
+  await owner`DROP TABLE IF EXISTS force_test`;
   await owner`DELETE FROM jobs WHERE id IN (${jobA}, ${jobB})`;
   await owner`DELETE FROM employees WHERE id IN (${employeeA}, ${employeeB})`;
   await owner`DELETE FROM member_accounts WHERE id IN (${memberA}, ${memberB})`;

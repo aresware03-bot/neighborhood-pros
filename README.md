@@ -97,3 +97,45 @@ Built for a high-school-student-run business. Adult/guardian supervision and leg
 review (business registration, child-labor/work-permit, tax, insurance, payments,
 privacy) are required before real-world use. This software makes no legal-compliance
 claims. All seed/demo data is fictional and labelled.
+
+## Migration rollback & recovery
+
+- **List applied**: `SELECT * FROM schema_migrations ORDER BY name;` (via psql or
+  `npx tsx scripts/db/migrate.ts` output).
+- **Roll back one migration**: migrations are forward-only by design (matches
+  Supabase). To roll back, write a new numbered migration that undoes the change
+  (e.g. `DROP POLICY ... ; ALTER TABLE ... DROP COLUMN ...`). For dev-only
+  disasters: `npx tsx scripts/db/migrate.ts --reset` (requires `DEMO_MODE=true`;
+  drops and recreates the public schema, then reapplies everything including
+  demo seed).
+- **Restore connectivity**: if the Postgres server is down,
+  `pg_ctl -D ~/np-postgres -l ~/np-postgres/server.log start`. Port conflict:
+  `lsof -i :5432` then stop the other process.
+- **Forgot np_app password**:
+  `psql -U npadmin -d neighborhood_pros_dev -c "ALTER ROLE np_app PASSWORD '...';"`
+  then update `DATABASE_URL_APP` in `.env.local`.
+- **Corrupted cluster**: stop server, back up `~/np-postgres`, re-run
+  `initdb -D ~/np-postgres -U npadmin ...`, then `--reset` migrations.
+
+## Database roles
+
+| Role | Purpose | Privileges |
+|---|---|---|
+| `npadmin` | Dev admin/superuser (setup only) | superuser — never used by the app |
+| `np_app` | **The application's only role** | no BYPASSRLS, no CREATEROLE/CREATEDB; access governed by FORCE RLS policies |
+| `np_owner_nonsuper` | Test-only non-superuser table owner used to prove FORCE RLS | owns `force_test` (created by tests) |
+
+Production note: when moving to hosted Supabase, the equivalent of `np_app` is the
+supplied `anon`/`authenticated` roles — never the `service_role` in client code.
+
+## Demo data policy
+
+- `0006_demo_seed.sql` runs **only** when the migration runner has
+  `DEMO_MODE=true` (it then sets the `app.demo_seed=approved` GUC; otherwise the
+  seed body returns early and prints SKIPPED).
+- Every demo row is flagged `is_demo_record = true` (or `is_demo_account`).
+- The demo OWNER account (`owner@neighborhoodpros.test`) is refused at login in
+  production mode (Phase 2 enforces this; the flag `is_demo_account` is already
+  stored on the row).
+- Demo membership plans are `is_published = false`, so they never appear on the
+  public site until a founder explicitly publishes them.
