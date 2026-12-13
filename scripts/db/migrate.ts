@@ -13,6 +13,8 @@ config({ path: ".env.local" });
 const sql = postgres(process.env.DATABASE_URL!, {
   prepare: false,
   max_lifetime: 1,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- postgres.js v4 runtime accepts an array of type defs; the bundled .d.ts lags
+    types: [{ to: 1082, from: 1082, serialize: (x: string) => x, parse: (x: string) => x }] as any,
   connection: process.env.DEMO_MODE === "true"
     ? { "app.demo_seed": "approved" }
     : {},

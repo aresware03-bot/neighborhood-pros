@@ -14,6 +14,8 @@ export function appSql(
   if (!url) throw new Error("DATABASE_URL_APP is required (application role)");
   return postgres(url, {
     prepare: false,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- postgres.js v4 runtime accepts an array of type defs; the bundled .d.ts lags
+    types: [{ to: 1082, from: 1082, serialize: (x: string) => x, parse: (x: string) => x }] as any,
     connection: {
       "app.account_type": accountType,
       "app.account_id": accountId ?? "",

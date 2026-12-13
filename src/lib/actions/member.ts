@@ -155,7 +155,7 @@ export async function clock(
       (time_entry_id, changed_by_employee, change_kind, new_values)
       VALUES (${active.id}, ${m.employeeId}, 'submitted',
               ${tx.json({ clock_out: new Date().toISOString(), break_minutes: breakMinutes })})`;
-    await tx`INSERT INTO audit_logs (actor_type, actor_id, action, entity_type)
+    await tx`INSERT INTO audit_logs (actor_type, actor_id, action, entity_type, entity_id)
       VALUES ('member', ${m.accountId}, 'time.clock_out_submitted', 'time_entry', ${active.id})`;
   });
   revalidatePath("/portal/time");
