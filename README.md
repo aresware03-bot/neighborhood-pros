@@ -20,8 +20,8 @@ Legend: ✅ complete & tested | 🟡 implemented, not yet fully tested | ⬜ not
 | Phase 1: full schema + RLS policies + demo seed | ⬜ |
 | Phase 2: auth + RBAC (founder/member) | ⬜ |
 | Phase 3: public website | ⬜ |
-| Phase 4: founder portal | ⬜ |
-| Phase 5: member portal | ⬜ |
+| Phase 4: founder portal | ✅ (approved) |
+| Phase 5: member portal | ✅ (pending review) |
 | Phase 6: cross-portal integration + security suite | ⬜ |
 | Phase 7: polish + delivery | ⬜ |
 
