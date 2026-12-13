@@ -1,11 +1,20 @@
 "use client";
 
-import { useActionState } from "react";
+import React, { useActionState } from "react";
 import { adminLoginAction, type LoginState } from "@/lib/actions/auth-forms";
 
-export default function AdminLoginPage() {
+export default function AdminLoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ expired?: string }>;
+}) {
+  void searchParams; // expired flag is rendered by the layout notice below
   const [state, action, pending] = useActionState(adminLoginAction, {});
 
+  const [expired, setExpired] = React.useState(false);
+  React.useEffect(() => {
+    setExpired(new URLSearchParams(window.location.search).get("expired") === "1");
+  }, []);
   return (
     <div className="grid min-h-screen place-items-center bg-forest px-4">
       <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-lg">
@@ -14,6 +23,11 @@ export default function AdminLoginPage() {
           Authorized team members only. Accounts are created by invitation —
           there is no public registration.
         </p>
+        {expired && (
+          <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-800">
+            Your session expired. Please sign in again.
+          </p>
+        )}
         <form action={action} className="mt-6 grid gap-4">
           {state.error && (
             <p role="alert" className="rounded-lg bg-red-50 p-3 font-semibold text-red-800">
@@ -44,6 +58,9 @@ export default function AdminLoginPage() {
             {pending ? "Signing in…" : "Sign in"}
           </button>
         </form>
+        <p className="mt-4 text-sm">
+          <a href="/admin/forgot-password" className="font-bold text-forest underline">Forgot your password?</a>
+        </p>
       </div>
     </div>
   );

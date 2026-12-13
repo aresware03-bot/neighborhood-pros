@@ -1,6 +1,7 @@
 import { requireMemberPage } from "@/lib/auth/member-guard";
 import { sql } from "@/lib/db";
 import { StatusBadge } from "@/components/portal/ui";
+import JobCalendar from "@/components/portal/job-calendar";
 import { AvailabilityForm, TimeOffForm } from "@/components/portal/schedule-forms";
 
 export const dynamic = "force-dynamic";
@@ -8,8 +9,22 @@ export const metadata = { title: "Schedule" };
 
 const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
-export default async function SchedulePage() {
+export default async function SchedulePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ y?: string; m?: string }>;
+}) {
   const m = await requireMemberPage();
+  const sp = await searchParams;
+  const now = new Date();
+  const year = Number(sp.y) || now.getFullYear();
+  const month = Number(sp.m) || now.getMonth() + 1;
+  const calJobs = await sql`
+    SELECT j.id, j.title, j.scheduled_date, j.start_window, j.status
+    FROM jobs j JOIN job_assignments ja ON ja.job_id = j.id AND ja.employee_id = ${m.employeeId}
+    WHERE j.scheduled_date IS NOT NULL AND j.status NOT IN ('Cancelled')
+      AND EXTRACT(YEAR FROM j.scheduled_date) = ${year}
+      AND EXTRACT(MONTH FROM j.scheduled_date) = ${month}`;
   const upcoming = await sql`
     SELECT j.id, j.title, j.scheduled_date, j.start_window, j.status, j.service_address
     FROM jobs j JOIN job_assignments ja ON ja.job_id = j.id AND ja.employee_id = ${m.employeeId}
@@ -25,7 +40,11 @@ export default async function SchedulePage() {
     <>
       <h1 className="text-2xl font-black text-forest">My schedule</h1>
 
-      <h2 className="mt-4 text-lg font-bold text-forest">Upcoming assignments</h2>
+      <div className="mt-4 rounded-2xl border border-sage-dark bg-white p-4">
+        <JobCalendar jobs={JSON.parse(JSON.stringify(calJobs))} year={year} month={month} />
+      </div>
+
+      <h2 className="mt-6 text-lg font-bold text-forest">Upcoming assignments</h2>
       {upcoming.length === 0 ? <p className="mt-1 text-charcoal-light">Nothing scheduled.</p> : (
         <ul className="mt-2 space-y-2">
           {upcoming.map((j) => (

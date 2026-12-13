@@ -9,6 +9,13 @@ export async function requireAdminPage() {
   return ctx;
 }
 
+/** Same, but tells the login page the session expired (vs. plain visit). */
+export async function requireAdminPageWithExpiry() {
+  const ctx = await getFounderContext();
+  if (!ctx) redirect("/admin/login?expired=1");
+  return ctx;
+}
+
 /** Guard for admin pages that need a specific permission. */
 export async function requirePagePermission(permission: string) {
   const ctx = await requireAdminPage();

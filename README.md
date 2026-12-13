@@ -2,38 +2,78 @@
 
 **YOUR NEIGHBORHOOD. OUR HELP.**
 
-One Next.js application with three experiences sharing a single PostgreSQL database
-(the single source of truth):
+One Next.js application with three experiences sharing a single PostgreSQL
+database (the single source of truth):
 
-1. **Public website** — services, pricing, FAQ, estimate requests (`/`)
-2. **Founder/admin portal** — CRM, estimates, jobs, team, finance, inventory,
-   memberships/loyalty/referrals, analytics (`/admin`)
-3. **Member/employee portal** — assigned jobs, schedule, time tracking, earnings (`/portal`)
+1. **Public website** — services, live pricing, FAQ, estimate requests (`/`)
+2. **Founder/admin portal** — dashboard, CRM, estimates, jobs, team, time
+   approval, finance, inventory, memberships/loyalty/referrals, feedback,
+   announcements, analytics, settings + MFA (`/admin`)
+3. **Member/employee portal** — dashboard, My Jobs with status flow, month
+   calendar, schedule/availability/time-off, clock in/out + corrections,
+   earnings, team, profile (`/portal`)
 
-## STATUS — living feature tracker
+> **Status**: development-complete, all phases tested (152 automated tests,
+> browser E2E). **NOT production-ready** — see
+> [PRODUCTION_LAUNCH_CHECKLIST.md](./PRODUCTION_LAUNCH_CHECKLIST.md) for the
+> required infrastructure, legal, and adult-supervision steps before launch.
 
-Legend: ✅ complete & tested | 🟡 implemented, not yet fully tested | ⬜ not started
+## Architecture
 
-| Area | Status |
-|---|---|
-| Phase 0: scaffold, Postgres init, migrations runner, smoke tests | ✅ |
-| Phase 1: full schema + RLS policies + demo seed | ⬜ |
-| Phase 2: auth + RBAC (founder/member) | ⬜ |
-| Phase 3: public website | ⬜ |
-| Phase 4: founder portal | ✅ (approved) |
-| Phase 5: member portal | ✅ (pending review) |
-| Phase 6: cross-portal integration + security suite | ⬜ |
-| Phase 7: polish + delivery | ⬜ |
+```
+src/app/                 → public pages: page.tsx + services|pricing|about|faq|contact|estimate
+src/app/admin/(auth)     → founder login, logout, forgot/reset password (no session required)
+src/app/admin/(portal)   → 13 founder modules (session + permission guards)
+src/app/portal/(auth)    → member login, logout, forgot/reset password
+src/app/portal/(app)     → 7 member pages (session guards)
+src/lib/db.ts            → admin-connection pool (migrations, auth helpers; npadmin)
+src/lib/db-session.ts    → app-role connections with per-request RLS context (np_app)
+src/lib/auth/*           → argon2id, rotating sessions, RBAC, TOTP MFA, guards, audit
+src/lib/actions/*        → server actions (Zod-validated, permission-gated, audited)
+src/middleware.ts        → security headers (X-Frame-Options, nosniff, no-store)
+supabase/migrations/     → 0001..0006, Supabase-compatible SQL incl. FORCE RLS
+scripts/db/              → migrate.ts runner, seed-demo-accounts.ts
+tests/                   → 152 vitest tests (unit, security, E2E workflows)
+```
 
-## Tech stack
+**Three-experience integration**: all state flows through the database. Public
+estimate form → `estimate_requests` → founder reviews → estimate → job →
+assignment (member notified) → member status updates → founder approval →
+payment recording → finance dashboards. No duplicate records, no sync jobs.
+
+## Technology stack
 
 - Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4
-- PostgreSQL 16 (local dev at `~/np-postgres`; Supabase-compatible migrations in
-  `supabase/migrations/` run unchanged on hosted Supabase)
-- postgres.js (parameterized queries), Zod validation, Vitest
-- Auth: argon2id + DB-backed sessions, HttpOnly cookies (no public sign-up)
+- PostgreSQL 16 (local dev at `~/np-postgres`; migrations run unchanged on
+  hosted Supabase)
+- postgres.js (parameterized; DATE columns returned as strings)
+- Zod validation on every mutation
+- @node-rs/argon2 (Argon2id), otpauth (TOTP MFA), qrcode
+- Vitest (152 tests)
 
-## Local setup (macOS)
+## Security architecture (summary)
+
+- **Least-privilege DB role** `np_app` (no BYPASSRLS/superuser/CREATEROLE);
+  **FORCE ROW LEVEL SECURITY** on all 51 private tables; role-aware policies
+  per the RBAC matrix; admin connection (`npadmin`) used only for migrations
+  and SECURITY DEFINER auth helpers.
+- **Auth**: Argon2id (19 MiB, t=2, p=1); DB-backed sessions with SHA-256 token
+  hashes, absolute + idle expiry, **atomic rotation** (single-use tokens —
+  replay fails closed, no grace window); HttpOnly SameSite cookies, Secure in
+  production; lockout after 5 failures (15 min); endpoint rate limits.
+- **MFA**: TOTP for founders, secrets AES-256-GCM encrypted at rest,
+  self-enrollment only (IDOR-blocked), login accepts `totpCode`.
+- **Authorization**: `requirePermission()` (DB role-permission matrix) on every
+  server action + page guard + RLS as the final layer. UI visibility is never
+  the control.
+- **Audit log**: auth, pricing, finance, job, time-approval, and access-denied
+  events; never logs secrets.
+- **Demo data**: `DEMO_MODE=true` required for demo seed + demo account login;
+  every demo row flagged `is_demo_record`/`is_demo_account`.
+- Financial integrity: estimates never count as revenue; payments are
+  append-only; refunds/audits traceable; no card data stored.
+
+## Local development setup (macOS)
 
 ```bash
 # 1. PostgreSQL 16 (one time)
@@ -45,97 +85,97 @@ initdb -D ~/np-postgres -U npadmin --auth-local=trust --auth-host=scram-sha-256
 export PATH="/opt/homebrew/opt/postgresql@16/bin:$PATH"
 pg_ctl -D ~/np-postgres -l ~/np-postgres/server.log -o "-p 5432" start
 
-# 3. Create the dev database (one time)
+# 3. Create dev database + roles (one time)
 psql -U npadmin -d postgres -c "CREATE DATABASE neighborhood_pros_dev OWNER npadmin"
 psql -U npadmin -d neighborhood_pros_dev -c "CREATE EXTENSION pgcrypto"
+# np_app role (application role) — set its password:
+psql -U npadmin -d neighborhood_pros_dev -c "CREATE ROLE np_app LOGIN PASSWORD 'dev-app-password'"
 
 # 4. App config
 cp .env.example .env.local
-#   - DATABASE_URL password: dev-only, stored in .np-dev-db-secret (never committed)
-#   - SESSION_SECRET: openssl rand -hex 32
-#   - DEMO_MODE=true
+#   DATABASE_URL       → postgres://npadmin:<dev-db-password>@localhost:5432/neighborhood_pros_dev
+#   DATABASE_URL_APP   → postgres://np_app:dev-app-password@localhost:5432/neighborhood_pros_dev
+#   SESSION_SECRET     → openssl rand -hex 32
+#   DEMO_MODE=true
+chmod 600 .env.local
 
-# 5. Migrations
+# 5. Install, migrate, seed demo accounts
 npm install
-npx tsx scripts/db/migrate.ts            # apply pending
-npx tsx scripts/db/migrate.ts --reset    # DEV ONLY (requires DEMO_MODE=true)
+npx tsx scripts/db/migrate.ts            # apply all migrations incl. RLS + demo seed
+DEMO_OWNER_PASSWORD='dev-demo-owner-2026' \
+DEMO_OPS_PASSWORD='dev-demo-ops-2026x' \
+DEMO_FINANCE_PASSWORD='dev-demo-fin-2026' \
+  npx tsx scripts/db/seed-demo-accounts.ts
 
 # 6. Run
-npm run dev      # http://localhost:3000
-npm test         # vitest suite
+npm run dev                  # http://localhost:3000
+npm run build && npm start   # production build
+npm test                     # vitest (152 tests; Postgres must be running)
 ```
 
-### Environment variables
+**Demo accounts (development only, refuse login when `DEMO_MODE=false`):**
+`owner@neighborhoodpros.test` (OWNER), `ops@…` (OPERATIONS_MANAGER),
+`finance@…` (FINANCE_MANAGER) — passwords as passed to the seed script above.
 
-See `.env.example`. All provider keys (email/SMS/payments) are optional; the app
-shows explicit disabled states when they are absent. `DEMO_MODE=true` is required
-for the demo OWNER account to exist — it is refused in production mode.
+## Environment variables
 
-### Recovery procedures
+See `.env.example`. Required: `DATABASE_URL`, `DATABASE_URL_APP`,
+`SESSION_SECRET`, `DEMO_MODE`. Optional (enable features when set):
+`EMAIL_API_KEY` (acknowledgements + reset delivery), `SMS_API_KEY`,
+`PAYMENT_PROVIDER_KEY`, `MFA_ENCRYPTION_KEY` (dedicated MFA secret key; falls
+back to a derivation of SESSION_SECRET).
 
-- **Server won't start**: check `~/np-postgres/server.log`; ensure port 5432 is free:
-  `lsof -i :5432`.
-- **Bad migration**: `npx tsx scripts/db/migrate.ts --reset` re-runs everything from
-  scratch (dev only; destroys local demo data).
-- **Forgot dev DB password**: regenerate with
-  `psql -U npadmin -d postgres -c "ALTER USER npadmin PASSWORD '...'"` over local trust
-  auth, update `.env.local`.
+## Database migrations & recovery
 
-## Security notes
-
-- RLS policies on every private table (Phase 1); server-side authorization on every
-  action — UI visibility is never the control.
-- No card data stored. Payments/email/SMS are integration boundaries with safe
-  disabled states.
-- Demo accounts are hard-labelled (`is_demo_account`) and disabled unless
-  `DEMO_MODE=true`.
-- Audit log for sensitive actions.
-
-## Constraints
-
-Built for a high-school-student-run business. Adult/guardian supervision and legal
-review (business registration, child-labor/work-permit, tax, insurance, payments,
-privacy) are required before real-world use. This software makes no legal-compliance
-claims. All seed/demo data is fictional and labelled.
-
-## Migration rollback & recovery
-
-- **List applied**: `SELECT * FROM schema_migrations ORDER BY name;` (via psql or
-  `npx tsx scripts/db/migrate.ts` output).
-- **Roll back one migration**: migrations are forward-only by design (matches
-  Supabase). To roll back, write a new numbered migration that undoes the change
-  (e.g. `DROP POLICY ... ; ALTER TABLE ... DROP COLUMN ...`). For dev-only
-  disasters: `npx tsx scripts/db/migrate.ts --reset` (requires `DEMO_MODE=true`;
-  drops and recreates the public schema, then reapplies everything including
-  demo seed).
-- **Restore connectivity**: if the Postgres server is down,
-  `pg_ctl -D ~/np-postgres -l ~/np-postgres/server.log start`. Port conflict:
-  `lsof -i :5432` then stop the other process.
-- **Forgot np_app password**:
-  `psql -U npadmin -d neighborhood_pros_dev -c "ALTER ROLE np_app PASSWORD '...';"`
-  then update `DATABASE_URL_APP` in `.env.local`.
-- **Corrupted cluster**: stop server, back up `~/np-postgres`, re-run
-  `initdb -D ~/np-postgres -U npadmin ...`, then `--reset` migrations.
+- Apply: `npx tsx scripts/db/migrate.ts` (tracked in `schema_migrations`)
+- Dev reset: `npx tsx scripts/db/migrate.ts --reset` (requires `DEMO_MODE=true`;
+  drops all data)
+- Rollback: migrations are forward-only; write a new numbered migration to undo
+- Server won't start: check `~/np-postgres/server.log`; `lsof -i :5432`
+- Forgot DB password: `ALTER USER ... PASSWORD` over the local trust socket
+- Corrupted cluster: stop server, back up `~/np-postgres`, re-run `initdb`,
+  then `--reset` migrations
 
 ## Database roles
 
 | Role | Purpose | Privileges |
 |---|---|---|
-| `npadmin` | Dev admin/superuser (setup only) | superuser — never used by the app |
-| `np_app` | **The application's only role** | no BYPASSRLS, no CREATEROLE/CREATEDB; access governed by FORCE RLS policies |
-| `np_owner_nonsuper` | Test-only non-superuser table owner used to prove FORCE RLS | owns `force_test` (created by tests) |
+| `npadmin` | Dev admin/superuser (setup only) | superuser — never the app's role |
+| `np_app` | **The application's only role** | no BYPASSRLS/CREATEROLE/CREATEDB; FORCE RLS governed |
+| `np_owner_nonsuper` | Test-only owner used to prove FORCE RLS | owns `force_test` (created by tests) |
 
-Production note: when moving to hosted Supabase, the equivalent of `np_app` is the
-supplied `anon`/`authenticated` roles — never the `service_role` in client code.
+## Testing
 
-## Demo data policy
+```bash
+npm test                 # full suite (Postgres must be running)
+npx vitest run tests/security-rls.test.ts    # RLS isolation only
+npx vitest run tests/auth.test.ts            # auth/session only
+npx vitest run tests/integration-e2e.test.ts # cross-portal workflows
+```
 
-- `0006_demo_seed.sql` runs **only** when the migration runner has
-  `DEMO_MODE=true` (it then sets the `app.demo_seed=approved` GUC; otherwise the
-  seed body returns early and prints SKIPPED).
-- Every demo row is flagged `is_demo_record = true` (or `is_demo_account`).
-- The demo OWNER account (`owner@neighborhoodpros.test`) is refused at login in
-  production mode (Phase 2 enforces this; the flag `is_demo_account` is already
-  stored on the row).
-- Demo membership plans are `is_published = false`, so they never appear on the
-  public site until a founder explicitly publishes them.
+## Deployment (when launch checklist is satisfied)
+
+1. Create a hosted Supabase project; run `supabase/migrations/*.sql` via the
+   Supabase CLI or SQL editor.
+2. Provision the app role per `0005_rls.sql`; never use `service_role` in app
+   code paths.
+3. Set production env vars (unique `SESSION_SECRET`, dedicated
+   `MFA_ENCRYPTION_KEY`, `DEMO_MODE=false`).
+4. Deploy to a Node host (Vercel or a container) behind a reverse proxy that
+   sanitizes `x-forwarded-for`.
+5. Verify cookies are `Secure` (HTTPS), security headers present, and demo
+   login is refused.
+6. Backups: enable Supabase PITR/daily dumps; test restore quarterly. Recovery
+   = restore dump → run `migrate.ts` (idempotent) → verify `schema_migrations`.
+
+## Known limitations
+
+- No email/SMS delivery until providers are configured; reset links must be
+  delivered manually by an administrator.
+- Payments are manual records only — no payment processing is integrated.
+- Member MFA enrollment UI deferred (founder MFA complete; members
+  `mfa_required=false` by design).
+- Job calendar is member-portal only; founder calendar is list-based.
+- This software is built for a minor-run business: adult/guardian supervision
+  and legal review are mandatory before real-world use (see checklist). The
+  application makes no legal-compliance claims.
