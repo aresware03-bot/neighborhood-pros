@@ -717,3 +717,19 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   WHERE m.id = app_current_account_id() AND e.member_account_id = m.id
     AND m.is_active
 $$;
+
+-- 0005 addendum 8: founders may create member notifications (job assignments).
+DROP POLICY IF EXISTS notif_founder ON notifications;
+CREATE POLICY notif_founder ON notifications FOR ALL
+  USING ((app_current_account_type() = 'founder' AND recipient_type = 'founder'
+          AND recipient_id = app_current_account_id())
+         OR (app_is_founder() AND recipient_type = 'member'))
+  WITH CHECK ((app_current_account_type() = 'founder' AND recipient_type = 'founder'
+          AND recipient_id = app_current_account_id())
+         OR (app_is_founder() AND recipient_type = 'member'));
+
+-- 0005 addendum 9: FINANCE_MANAGER removed from CRM read (matrix: finance ≠ CRM).
+DROP POLICY IF EXISTS crm_customers ON customers;
+CREATE POLICY crm_customers ON customers FOR ALL
+  USING (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER','CUSTOMER_SERVICE']))
+  WITH CHECK (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER','CUSTOMER_SERVICE']));
