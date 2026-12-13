@@ -8,7 +8,7 @@
  */
 import postgres from "postgres";
 import { config } from "dotenv";
-import { hashPassword } from "../src/lib/auth/password";
+import { hashPassword } from "../../src/lib/auth/password";
 
 config({ path: ".env.local" });
 

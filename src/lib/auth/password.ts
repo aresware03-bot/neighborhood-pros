@@ -1,4 +1,4 @@
-import { hash, verify, Algorithm } from "@node-rs/argon2";
+import { hash, verify } from "@node-rs/argon2";
 
 /**
  * Argon2id password hashing. OWASP-recommended parameters:
@@ -6,11 +6,11 @@ import { hash, verify, Algorithm } from "@node-rs/argon2";
  * Hashes are self-describing (stored with their parameters).
  */
 const ARGON2_OPTS = {
-  algorithm: Algorithm.Argon2id,
+  algorithm: 2, // Algorithm.Argon2id (ambient enum not usable with isolatedModules)
   memorySize: 19456, // KiB
   iterations: 2,
   parallelism: 1,
-};
+} as const;
 
 export async function hashPassword(plain: string): Promise<string> {
   if (plain.length < 8) {
