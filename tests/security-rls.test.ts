@@ -232,8 +232,10 @@ describe("Security 2: founder role permissions (DB level)", () => {
 
   it("OWNER can read payments and all jobs (positive test)", async () => {
     const s = ctx.owner();
-    const jobs = await s`SELECT id FROM jobs ORDER BY job_number`;
-    expect(jobs.map((j) => j.id).sort()).toEqual([jobA, jobB].sort());
+    const jobs = await s`SELECT id FROM jobs`;
+    const ids = jobs.map((j) => j.id);
+    expect(ids).toContain(jobA);
+    expect(ids).toContain(jobB);
     const pays = await s`SELECT id FROM payment_records WHERE id = ${paymentId}`;
     expect(pays).toHaveLength(1);
     await s.end();

@@ -700,3 +700,20 @@ CREATE POLICY jobs_member_update ON jobs FOR UPDATE
     SELECT 1 FROM job_assignments ja
     WHERE ja.job_id = jobs.id AND ja.employee_id = app_current_employee_id()
   ));
+
+-- 0005 addendum 7: Phase 5 security fixes.
+-- (a) members must not be able to self-approve time entries: constrain new status.
+DROP POLICY IF EXISTS te_member_update_own ON time_entries;
+CREATE POLICY te_member_update_own ON time_entries FOR UPDATE
+  USING (app_is_member() AND employee_id = app_current_employee_id()
+         AND status IN ('draft','submitted','needs_correction'))
+  WITH CHECK (app_is_member() AND employee_id = app_current_employee_id()
+         AND status IN ('draft','submitted','needs_correction'));
+-- (b) deactivated member accounts resolve to no employee -> all member policies deny
+CREATE OR REPLACE FUNCTION app_current_employee_id() RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT e.id FROM employees e
+  JOIN member_accounts m ON m.id = app_current_account_id()
+  WHERE m.id = app_current_account_id() AND e.member_account_id = m.id
+    AND m.is_active
+$$;
