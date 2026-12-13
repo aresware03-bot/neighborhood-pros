@@ -521,3 +521,123 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON pay_rate_history TO np_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON financial_categories, expenses, refunds TO np_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON employees, teams, team_members, availability, time_off_requests TO np_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON memberships TO np_app;
+
+-- 0005 addendum 2: SETOF composite returns come back as unparsed strings through
+-- the driver; JSON-returning variants are used instead by application code.
+CREATE OR REPLACE FUNCTION auth_lookup_founder_json(p_email citext)
+RETURNS json LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT to_jsonb(f)::text::json FROM founder_accounts f
+  WHERE email = p_email
+    AND password_hash IS NOT NULL
+$$;
+REVOKE ALL ON FUNCTION auth_lookup_founder_json(citext) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_lookup_founder_json(citext) TO np_app;
+
+CREATE OR REPLACE FUNCTION auth_lookup_member_json(p_email citext)
+RETURNS json LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT json_build_object(
+    'id', m.id, 'role_id', m.role_id, 'display_name', m.display_name,
+    'is_active', m.is_active, 'is_demo_account', m.is_demo_account,
+    'failed_login_count', m.failed_login_count, 'locked_until', m.locked_until,
+    'password_hash', m.password_hash)
+  FROM member_accounts m
+  WHERE email = p_email AND password_hash IS NOT NULL
+$$;
+REVOKE ALL ON FUNCTION auth_lookup_member_json(citext) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_lookup_member_json(citext) TO np_app;
+
+CREATE OR REPLACE FUNCTION auth_lookup_session_json(p_token_hash text)
+RETURNS json LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT json_build_object(
+    'id', s.id, 'account_type', s.account_type, 'account_id', s.account_id,
+    'expires_at', s.expires_at, 'revoked_at', s.revoked_at,
+    'last_seen_at', s.last_seen_at)
+  FROM sessions s WHERE token_hash = p_token_hash
+$$;
+REVOKE ALL ON FUNCTION auth_lookup_session_json(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_lookup_session_json(text) TO np_app;
+
+CREATE OR REPLACE FUNCTION auth_consume_reset_token_json(p_token_hash text)
+RETURNS json LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE r record;
+BEGIN
+  UPDATE password_resets SET used_at = now()
+  WHERE token_hash = p_token_hash AND used_at IS NULL AND expires_at > now()
+  RETURNING * INTO r;
+  IF r IS NULL THEN RETURN NULL; END IF;
+  RETURN to_jsonb(r)::text::json;
+END $$;
+REVOKE ALL ON FUNCTION auth_consume_reset_token_json(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_consume_reset_token_json(text) TO np_app;
+
+-- 0005 addendum 3: auth_set_password originally used two bare UPDATE statements
+-- in a LANGUAGE sql body (invalid: SQL functions run single-statement logic via
+-- the last statement only). Rewrite as plpgsql.
+DROP FUNCTION IF EXISTS auth_set_password(text, uuid, text);
+CREATE OR REPLACE FUNCTION auth_set_password(
+  p_account_type text, p_account_id uuid, p_hash text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF p_account_type = 'founder' THEN
+    UPDATE founder_accounts SET password_hash = p_hash, failed_login_count = 0,
+           locked_until = NULL, updated_at = now()
+    WHERE founder_accounts.id = p_account_id;
+  ELSIF p_account_type = 'member' THEN
+    UPDATE member_accounts SET password_hash = p_hash, failed_login_count = 0,
+           locked_until = NULL, updated_at = now()
+    WHERE member_accounts.id = p_account_id;
+  ELSE
+    RAISE EXCEPTION 'invalid account_type';
+  END IF;
+END $$;
+REVOKE ALL ON FUNCTION auth_set_password(text, uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_set_password(text, uuid, text) TO np_app;
+
+-- Same problem in auth_record_failed_login (two UPDATEs):
+DROP FUNCTION IF EXISTS auth_record_failed_login(text, uuid);
+CREATE OR REPLACE FUNCTION auth_record_failed_login(
+  p_account_type text, p_account_id uuid)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF p_account_type = 'founder' THEN
+    UPDATE founder_accounts SET failed_login_count = failed_login_count + 1
+    WHERE founder_accounts.id = p_account_id;
+  ELSIF p_account_type = 'member' THEN
+    UPDATE member_accounts SET failed_login_count = failed_login_count + 1
+    WHERE member_accounts.id = p_account_id;
+  END IF;
+END $$;
+REVOKE ALL ON FUNCTION auth_record_failed_login(text, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_record_failed_login(text, uuid) TO np_app;
+
+-- restrict JSON lookups to minimal columns
+CREATE OR REPLACE FUNCTION auth_lookup_founder_json(p_email citext)
+RETURNS json LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT json_build_object(
+    'id', f.id, 'role_id', f.role_id, 'full_name', f.full_name,
+    'is_active', f.is_active, 'is_demo_account', f.is_demo_account,
+    'failed_login_count', f.failed_login_count, 'locked_until', f.locked_until,
+    'password_hash', f.password_hash)
+  FROM founder_accounts f
+  WHERE email = p_email AND password_hash IS NOT NULL
+$$;
+
+-- 0005 addendum 4: proper 10-minute window buckets with unique constraint + upsert.
+DROP FUNCTION IF EXISTS rate_limit_hit(text);
+CREATE OR REPLACE FUNCTION rate_limit_hit(p_bucket text) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE n integer;
+BEGIN
+  INSERT INTO rate_limit_hits (bucket, window_started_at, count)
+  VALUES (p_bucket, date_trunc('hour', now())
+            + floor(extract(minute FROM now())/10)*interval '10 min', 1)
+  ON CONFLICT (bucket, window_started_at) DO UPDATE
+    SET count = rate_limit_hits.count + 1
+  RETURNING count INTO n;
+  RETURN n;
+END $$;
+REVOKE ALL ON FUNCTION rate_limit_hit(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION rate_limit_hit(text) TO np_app;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_rate_bucket_window
+  ON rate_limit_hits (bucket, window_started_at);
