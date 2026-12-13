@@ -150,3 +150,13 @@ INSERT INTO roles (id, description, is_admin_role) VALUES
   ('CUSTOMER_SERVICE', 'Inquiries, estimates, approved customer records', true),
   ('TEAM_LEADER', 'Assigned team operations', true),
   ('MEMBER', 'Member portal: own jobs, schedule, time, earnings', false);
+
+-- addendum (Phase 4): MFA columns
+ALTER TABLE founder_accounts
+  ADD COLUMN IF NOT EXISTS totp_secret text,
+  ADD COLUMN IF NOT EXISTS totp_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS mfa_required boolean NOT NULL DEFAULT true;
+ALTER TABLE member_accounts
+  ADD COLUMN IF NOT EXISTS totp_secret text,
+  ADD COLUMN IF NOT EXISTS totp_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS mfa_required boolean NOT NULL DEFAULT false;

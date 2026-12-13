@@ -49,6 +49,7 @@ export async function login(
   email: string,
   password: string,
   ipBucket: string,
+  totpCode?: string,
 ): Promise<LoginResult> {
   const GENERIC = "Invalid email or password.";
 
@@ -101,6 +102,17 @@ export async function login(
     return { ok: false, error: GENERIC };
   }
 
+  // Second factor: founders with TOTP enabled must present a valid code.
+  if (accountType === "founder") {
+    const { verifyFounderMfa } = await import("./totp");
+    const ok = await verifyFounderMfa(acct.id, acct.full_name, totpCode ?? "");
+    if (!ok) {
+      await auditLog({ actorType: "system", action: "login.mfa_failed",
+        entityType: "auth", entityId: acct.id, details: { accountType } });
+      return { ok: false, error: GENERIC };
+    }
+  }
+
   await resetFailedLogins(accountType, acct.id);
   const token = await createSession(accountType, acct.id);
   await setSessionCookie(token);
@@ -118,10 +130,8 @@ export async function getSession(): Promise<{
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
   if (!token) return null;
-  const s = await validateSession(token);
-  if (!s) return null;
-  if (s.rotatedToken) await setSessionCookie(s.rotatedToken);
-  return { accountType: s.accountType, accountId: s.accountId };
+  const { validateSessionReadOnly } = await import("./sessions");
+  return validateSessionReadOnly(token);
 }
 
 export async function logout(): Promise<void> {

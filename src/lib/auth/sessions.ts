@@ -48,41 +48,52 @@ export async function createSession(
 export async function validateSession(
   token: string,
 ): Promise<ValidatedSession | null> {
-  const rows = await sql`
-    SELECT auth_lookup_session_json(${sha256(token)}) AS s`;
-  const s = rows[0]?.s;
-  if (!s) return null;
-  if (s.revoked_at) return null;
-  if (new Date(s.expires_at).getTime() < Date.now()) return null;
-  if (new Date(s.last_seen_at).getTime() < Date.now() - IDLE_TIMEOUT_MS) {
-    await revokeSession(token);
-    return null;
-  }
-
-  // Account must still be active
-  const accountTable = s.account_type === "founder" ? "founder_accounts" : "member_accounts";
-  const acct = await sql`
-    SELECT is_active FROM ${sql(accountTable)} WHERE id = ${s.account_id}`;
-  if (!acct[0]?.is_active) {
-    await revokeSession(token);
-    return null;
-  }
-
-  // Rotate: revoke old, issue new token
+  /**
+   * Concurrency-safe rotation: the session is consumed atomically in SQL.
+   * The UPDATE claims the row only if still unrevoked; a racing request on
+   * the same token finds it already revoked and fails closed (forcing
+   * re-authentication). There is NO grace period and NO replay window —
+   * a token that loses the race is dead. This is deliberate: replay is
+   * worse than one redundant login.
+   */
   const newToken = randomBytes(32).toString("base64url");
-  await sql.begin(async (tx) => {
-    await tx`SELECT auth_revoke_session(${sha256(token)})`;
-    await tx`SELECT auth_create_session(${sha256(newToken)}, ${s.account_type}, ${s.account_id},
-      ${new Date(Math.min(new Date(s.expires_at).getTime(), Date.now() +
-        (s.account_type === "founder" ? FOUNDER_TTL_MS : MEMBER_TTL_MS)))})`;
-    // touch activity marker on the new row via last_seen default
-  });
+  const rows = await sql`
+    SELECT auth_rotate_session(
+      ${sha256(token)}, ${sha256(newToken)},
+      ${new Date(Date.now() - IDLE_TIMEOUT_MS)},
+      ${new Date(Date.now() + FOUNDER_TTL_MS)},
+      ${new Date(Date.now() + MEMBER_TTL_MS)}
+    ) AS s`;
+  const s = rows[0]?.s;
+  if (!s || !s.account_id) return null; // rotation refused: unknown/expired/idle/revoked/inactive
+
   return {
-    sessionId: s.id,
+    sessionId: s.old_id,
     accountType: s.account_type as AccountType,
     accountId: s.account_id,
     rotatedToken: newToken,
   };
+}
+
+/**
+ * Read-only validation for RSC rendering (no rotation, no cookie writes).
+ * Rotation happens in middleware (src/middleware.ts) where response cookies
+ * can be set; this path only verifies the CURRENT token is still live.
+ */
+export async function validateSessionReadOnly(
+  token: string,
+): Promise<{ accountType: AccountType; accountId: string } | null> {
+  const rows = await sql`
+    SELECT auth_lookup_session_json(${sha256(token)}) AS s`;
+  const s = rows[0]?.s;
+  if (!s || s.revoked_at) return null;
+  if (new Date(s.expires_at).getTime() < Date.now()) return null;
+  if (new Date(s.last_seen_at).getTime() < Date.now() - IDLE_TIMEOUT_MS) return null;
+  const accountTable = s.account_type === "founder" ? "founder_accounts" : "member_accounts";
+  const acct = await sql`
+    SELECT is_active FROM ${sql(accountTable)} WHERE id = ${s.account_id}`;
+  if (!acct[0]?.is_active) return null;
+  return { accountType: s.account_type as AccountType, accountId: s.account_id };
 }
 
 export async function revokeSession(token: string): Promise<void> {

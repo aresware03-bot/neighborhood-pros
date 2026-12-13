@@ -323,3 +323,15 @@ describe("audit logging", () => {
 });
 
 
+
+describe("concurrent session rotation", () => {
+  it("two simultaneous validations of one token: exactly one wins, loser fails closed", async () => {
+    const t = await createSession("member", memberId);
+    const [a, b] = await Promise.all([validateSession(t), validateSession(t)]);
+    const winners = [a, b].filter(Boolean);
+    expect(winners).toHaveLength(1);
+    // the winner's new token works; the original token is dead
+    expect(await validateSession(t)).toBeNull();
+    await revokeAllForAccount("member", memberId);
+  });
+});

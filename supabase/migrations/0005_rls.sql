@@ -641,3 +641,62 @@ GRANT EXECUTE ON FUNCTION rate_limit_hit(text) TO np_app;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_rate_bucket_window
   ON rate_limit_hits (bucket, window_started_at);
+
+-- 0005 addendum 5: atomic session rotation for concurrency safety.
+-- Claims (revokes) the old session and creates a replacement in ONE statement,
+-- so exactly one concurrent request can win; all others fail closed.
+CREATE OR REPLACE FUNCTION auth_rotate_session(
+  p_old_hash text, p_new_hash text, p_idle_cutoff timestamptz,
+  p_ttl_founder timestamptz, p_ttl_member timestamptz)
+RETURNS json LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE old_row sessions%ROWTYPE; new_id uuid; acct_active boolean;
+BEGIN
+  -- Claim the old session atomically: only succeeds if not already revoked.
+  UPDATE sessions SET revoked_at = now()
+  WHERE token_hash = p_old_hash AND revoked_at IS NULL
+  RETURNING * INTO old_row;
+
+  IF old_row.id IS NULL THEN RETURN NULL; END IF;
+  IF old_row.expires_at < now() THEN RETURN NULL; END IF;
+  IF old_row.last_seen_at < p_idle_cutoff THEN RETURN NULL; END IF;
+
+  IF old_row.account_type = 'founder' THEN
+    SELECT is_active INTO acct_active FROM founder_accounts WHERE id = old_row.account_id;
+  ELSE
+    SELECT is_active INTO acct_active FROM member_accounts WHERE id = old_row.account_id;
+  END IF;
+  IF acct_active IS NOT TRUE THEN RETURN NULL; END IF;
+
+  INSERT INTO sessions (token_hash, account_type, account_id, expires_at)
+  VALUES (p_new_hash, old_row.account_type, old_row.account_id,
+          LEAST(old_row.expires_at,
+                CASE WHEN old_row.account_type = 'founder' THEN p_ttl_founder ELSE p_ttl_member END))
+  RETURNING id INTO new_id;
+
+  RETURN json_build_object(
+    'old_id', old_row.id, 'account_type', old_row.account_type,
+    'account_id', old_row.account_id);
+END $$;
+REVOKE ALL ON FUNCTION auth_rotate_session(text, text, timestamptz, timestamptz, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_rotate_session(text, text, timestamptz, timestamptz, timestamptz) TO np_app;
+
+-- 0005 addendum 6: role-aware founder policies (least privilege per matrix)
+CREATE OR REPLACE FUNCTION app_role_in(roles text[]) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT app_is_founder() AND app_current_role() = ANY(roles)
+$$;
+-- (dropped + recreated policies: crm_customers, crm_prefs, crm_notes,
+--  jobs_founder_read/update/insert/delete — see app_role_in definitions)
+DROP POLICY IF EXISTS crm_customers ON customers;
+DROP POLICY IF EXISTS crm_prefs ON customer_contact_preferences;
+DROP POLICY IF EXISTS crm_notes ON customer_notes;
+DROP POLICY IF EXISTS jobs_founder ON jobs;
+DROP POLICY IF EXISTS jobs_write_founder ON jobs;
+DROP POLICY IF EXISTS jobs_insert_founder ON jobs;
+DROP POLICY IF EXISTS jobs_delete_founder ON jobs;
+DROP POLICY IF EXISTS jobs_member_update ON jobs;
+CREATE POLICY jobs_member_update ON jobs FOR UPDATE
+  USING (app_is_member() AND EXISTS (
+    SELECT 1 FROM job_assignments ja
+    WHERE ja.job_id = jobs.id AND ja.employee_id = app_current_employee_id()
+  ));

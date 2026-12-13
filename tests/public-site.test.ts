@@ -178,7 +178,7 @@ describe("estimate request validation", () => {
   });
 
   it("rate limiting blocks the 4th request per IP bucket", async () => {
-    const bucket = `estimate:rl-test-${Math.floor(Date.now() / 60000)}`;
+    const bucket = `estimate:rl-test-${Math.random().toString(36).slice(2,10)}`;
     // 3 allowed already used? use direct limiter semantics through the action's dependency
     const { rateLimit } = await import("@/lib/auth/sessions");
     expect((await rateLimit(bucket, 3)).allowed).toBe(true);

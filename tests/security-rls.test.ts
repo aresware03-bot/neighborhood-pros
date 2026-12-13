@@ -309,6 +309,7 @@ describe("Security 4: authorized member access succeeds", () => {
   });
 
   it("member A can transition their own job through an allowed status change", async () => {
+    await owner`UPDATE jobs SET status = 'Assigned' WHERE id = ${jobA}`;
     const s = ctx.memberA();
     const res = await s`
       UPDATE jobs SET status = 'Accepted' WHERE id = ${jobA} RETURNING id, status`;
