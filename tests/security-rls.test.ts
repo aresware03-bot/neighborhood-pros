@@ -68,6 +68,7 @@ beforeAll(async () => {
   // non-superuser owned table to prove FORCE RLS (npadmin is a superuser and
   // bypasses RLS by design; production never connects as a superuser)
   await owner.unsafe(`
+    GRANT USAGE ON SCHEMA public TO np_owner_nonsuper;
     DROP TABLE IF EXISTS force_test;
     CREATE TABLE force_test (id int, secret text);
     ALTER TABLE force_test OWNER TO np_owner_nonsuper;

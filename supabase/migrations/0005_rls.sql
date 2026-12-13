@@ -19,12 +19,24 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'np_app') THEN
     CREATE ROLE np_app LOGIN PASSWORD NULL; -- password set by setup script, not committed
   END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE 'np_app role not created (managed provider: use the provided connection role and grant it the np_app-style policies)';
 END $$;
 
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO np_app;
-REVOKE ALL ON DATABASE neighborhood_pros_dev FROM PUBLIC;
-GRANT CONNECT ON DATABASE neighborhood_pros_dev TO np_app;
+-- Database-level grants are cluster-specific: on hosted Supabase the
+-- connection role already has CONNECT and the database name differs.
+-- Wrapped in a DO block so the migration succeeds in both environments.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_database WHERE datname = 'neighborhood_pros_dev') THEN
+    EXECUTE 'REVOKE ALL ON DATABASE neighborhood_pros_dev FROM PUBLIC';
+    EXECUTE 'GRANT CONNECT ON DATABASE neighborhood_pros_dev TO np_app';
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE 'Skipping database-level grants (managed provider)';
+END $$;
 
 -- ============ Session context helpers ============
 CREATE OR REPLACE FUNCTION app_current_account_type() RETURNS text
@@ -700,6 +712,31 @@ CREATE POLICY jobs_member_update ON jobs FOR UPDATE
     SELECT 1 FROM job_assignments ja
     WHERE ja.job_id = jobs.id AND ja.employee_id = app_current_employee_id()
   ));
+
+-- role-aware founder policies (replaces the original broad app_is_founder policies)
+CREATE POLICY crm_prefs ON customer_contact_preferences FOR ALL
+  USING (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER','CUSTOMER_SERVICE']))
+  WITH CHECK (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER','CUSTOMER_SERVICE']));
+CREATE POLICY crm_notes ON customer_notes FOR ALL
+  USING (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','CUSTOMER_SERVICE']))
+  WITH CHECK (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','CUSTOMER_SERVICE']));
+
+DROP POLICY IF EXISTS est_requests_staff ON estimate_requests;
+CREATE POLICY est_requests_staff ON estimate_requests FOR ALL
+  USING (app_is_founder())
+  WITH CHECK (app_is_founder() OR
+    (app_current_account_type() = 'anonymous' AND status = 'New'));
+
+-- jobs: read for ops-adjacent roles; write only ops-capable roles
+CREATE POLICY jobs_founder_read ON jobs FOR SELECT
+  USING (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER','FINANCE_MANAGER','TEAM_LEADER']));
+CREATE POLICY jobs_founder_update ON jobs FOR UPDATE
+  USING (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER']))
+  WITH CHECK (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER']));
+CREATE POLICY jobs_founder_insert ON jobs FOR INSERT
+  WITH CHECK (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN','OPERATIONS_MANAGER']));
+CREATE POLICY jobs_founder_delete ON jobs FOR DELETE
+  USING (app_role_in(ARRAY['OWNER','CO_FOUNDER','ADMIN']));
 
 -- 0005 addendum 7: Phase 5 security fixes.
 -- (a) members must not be able to self-approve time entries: constrain new status.
