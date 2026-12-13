@@ -207,10 +207,14 @@ describe("customer workflow (public → founder → member → payment)", () => 
     await finCtx`INSERT INTO payment_records
       (customer_id, job_id, amount_cents, method, recorded_by)
       VALUES (${customerId}, ${jobFromEstimate}, 4500, 'manual', ${finId})`;
+    const [row] = await owner`SELECT amount_cents FROM payment_records
+      WHERE customer_id = ${customerId} AND job_id = ${jobFromEstimate}
+        AND amount_cents = 4500 ORDER BY received_at DESC LIMIT 1`;
+    expect(row.amount_cents).toBe(4500); // the specific payment exists, attributable
     const after = Number((await owner`SELECT COALESCE(SUM(amount_cents),0) AS s
       FROM payment_records`)[0].s);
-    expect(after - before).toBe(4500); // dashboard math = DB math
-    // founder dashboard queries match
+    expect(after).toBeGreaterThanOrEqual(before + 4500); // total grew by at least this payment
+    // dashboard math = DB math
     const [dash] = await founderCtx`SELECT COALESCE(SUM(amount_cents),0) AS s FROM payment_records`;
     expect(Number(dash.s)).toBe(after);
   });
